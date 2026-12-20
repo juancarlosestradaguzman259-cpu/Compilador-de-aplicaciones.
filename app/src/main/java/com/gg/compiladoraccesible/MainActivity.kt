@@ -653,6 +653,45 @@ class GitHub(private val token: String, private val usuario: String, val repo: S
 
     private data class Respuesta(val codigo: Int, val texto: String, val bytes: ByteArray)
 
+    /** Lee el registro del paso que falló y devuelve el error en palabras claras. */
+    fun detalleError(runId: Long): String {
+        val r = pedir("GET", "/repos/$usuario/$repo/actions/runs/$runId/jobs")
+        if (r.codigo != 200) return ""
+        val jobs = JSONObject(r.texto).optJSONArray("jobs") ?: return ""
+        var jobId = 0L
+        var pasoFallido = ""
+        for (i in 0 until jobs.length()) {
+            val job = jobs.getJSONObject(i)
+            if (job.optString("conclusion") == "failure") {
+                jobId = job.optLong("id")
+                val pasos = job.optJSONArray("steps")
+                if (pasos != null) {
+                    for (j in 0 until pasos.length()) {
+                        val paso = pasos.getJSONObject(j)
+                        if (paso.optString("conclusion") == "failure") {
+                            pasoFallido = paso.optString("name", "")
+                        }
+                    }
+                }
+            }
+        }
+        if (jobId == 0L) return ""
+        val log = pedir("GET", "/repos/$usuario/$repo/actions/jobs/$jobId/logs")
+        if (log.codigo != 200) {
+            return if (pasoFallido.isNotEmpty()) "Falló el paso $pasoFallido." else ""
+        }
+        val claves = listOf("error:", "FAILED", "What went wrong", "Execution failed", "Could not", "Unresolved reference", "cannot find symbol")
+        val lineas = log.texto.lines()
+            .map { it.replace(Regex("^\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z\\s*"), "").trim() }
+            .filter { linea -> claves.any { linea.contains(it, ignoreCase = true) } }
+            .filter { !it.contains("deprecated", ignoreCase = true) }
+            .distinct()
+            .take(3)
+        val base = if (pasoFallido.isNotEmpty()) "Falló el paso $pasoFallido." else "La compilación falló."
+        return if (lineas.isEmpty()) base
+        else base + " El error dice: " + lineas.joinToString(" ") { it.take(220) }
+    }
+
     private fun pedir(metodo: String, ruta: String, cuerpo: JSONObject? = null): Respuesta {
         var url = URL("https://api.github.com$ruta")
         var redirecciones = 0
@@ -857,7 +896,12 @@ class GitHub(private val token: String, private val usuario: String, val repo: S
             run = ultimaEjecucion() ?: run
         }
         if (run.conclusion != "success") {
-            throw Exception("La compilación ${run.estadoEnEspanol()}. Entra a la pestaña Actions de tu repositorio para ver el error, o pídeme ayuda con el mensaje del paso que falló.")
+            val detalle = try { detalleError(run.id) } catch (e: Exception) { "" }
+            throw Exception(
+                "La compilación ${run.estadoEnEspanol()}." +
+                    if (detalle.isNotEmpty()) " $detalle" else
+                    " Entra a la pestaña Actions de tu repositorio para ver el error."
+            )
         }
         return run.id
     }

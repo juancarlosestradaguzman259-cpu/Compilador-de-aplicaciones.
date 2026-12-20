@@ -701,7 +701,11 @@ class GitHub(private val token: String, private val usuario: String, val repo: S
             con.connectTimeout = 30000
             con.readTimeout = 120000
             con.instanceFollowRedirects = false
-            con.setRequestProperty("Authorization", "Bearer $token")
+            // El token solo se manda a GitHub. Al descargar, GitHub redirige a
+            // un enlace firmado de otro servidor que rechaza el token.
+            if (url.host == "api.github.com") {
+                con.setRequestProperty("Authorization", "Bearer $token")
+            }
             con.setRequestProperty("Accept", "application/vnd.github+json")
             con.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             con.setRequestProperty("User-Agent", "CompiladorAccesible")

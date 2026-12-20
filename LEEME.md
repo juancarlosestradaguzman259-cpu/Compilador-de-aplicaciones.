@@ -5,8 +5,10 @@ aplicaciones Android sin entrar a la página de GitHub. Una sola pantalla,
 botones grandes, avisos para TalkBack y voz propia.
 
 ## Qué hace
-- Solo pide tu token de GitHub y la URL de tu repositorio.
-  No necesitas escribir tu usuario: la app lo saca de la URL.
+- Solo pide tu token de GitHub. Con el puro token, el botón
+  "Cargar mis repositorios con mi token" muestra todos los repositorios
+  que ya tienes creados como botones para elegir uno, sin escribir la URL.
+  También puedes pegar la URL del repositorio si prefieres.
 - Los repositorios los creas tú en GitHub; la app no crea repositorios.
 - Elegir el ZIP de un proyecto Android y subirlo todo en un solo commit
   (incluido el workflow; si el ZIP no trae workflow, agrega uno estándar).

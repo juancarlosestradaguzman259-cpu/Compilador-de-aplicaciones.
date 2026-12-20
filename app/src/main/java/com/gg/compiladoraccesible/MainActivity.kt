@@ -40,6 +40,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var estado: TextView
     private lateinit var campoToken: EditText
     private lateinit var campoUrlRepo: EditText
+    private lateinit var listaRepos: LinearLayout
     private lateinit var infoZip: TextView
 
     private var zipUri: Uri? = null
@@ -98,6 +99,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         campoUrlRepo.setText(prefs.getString("urlRepo", ""))
         agregar(campoUrlRepo)
         agregar(boton("Guardar mis datos") { guardarDatos(avisar = true) })
+        agregar(boton("Cargar mis repositorios con mi token") { cargarRepos() })
+        agregar(texto("Tus repositorios aparecerán aquí como botones. Toca uno para elegirlo."))
+        listaRepos = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        agregar(listaRepos)
         agregar(boton("Cómo crear mi token de GitHub") { instruccionesToken() })
         agregar(boton("Abrir la página para crear el token") {
             abrirUrl("https://github.com/settings/tokens/new?scopes=repo,workflow&description=CompiladorAccesible")
@@ -231,6 +236,48 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val nombre = partes[1].removeSuffix(".git")
         if (dueno.isBlank() || nombre.isBlank()) return null
         return dueno to nombre
+    }
+
+    /** Con solo el token, trae todos los repositorios de la cuenta y los muestra como botones. */
+    private fun cargarRepos() {
+        if (ocupado) { decir("Espera, estoy trabajando."); return }
+        val token = campoToken.text.toString().trim()
+        if (token.isEmpty()) {
+            decir("Primero pega tu token de GitHub. Con solo el token cargo todos tus repositorios.")
+            return
+        }
+        prefs.edit().putString("token", token).apply()
+        ocupado = true
+        decir("Cargando tus repositorios con tu token.")
+        Thread {
+            try {
+                val repos = GitHub(token, "", "").listarRepos()
+                runOnUiThread {
+                    listaRepos.removeAllViews()
+                    for ((nombreCompleto, url, visibilidad) in repos) {
+                        val b = boton("Elegir repositorio $nombreCompleto, $visibilidad") {
+                            campoUrlRepo.setText(url)
+                            prefs.edit().putString("urlRepo", url).apply()
+                            decir("Repositorio elegido: $nombreCompleto. Ya puedes elegir el ZIP y compilar.")
+                        }
+                        val lp = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { setMargins(0, dp(6), 0, dp(6)) }
+                        listaRepos.addView(b, lp)
+                    }
+                }
+                if (repos.isEmpty()) {
+                    decir("Tu cuenta todavía no tiene repositorios. Crea uno en GitHub y vuelve a cargar la lista.")
+                } else {
+                    decir("Cargué ${repos.size} repositorios. Están como botones en la pantalla; toca el que quieras usar.")
+                }
+            } catch (e: Exception) {
+                decir("Algo salió mal. ${mensajeClaro(e)}")
+            } finally {
+                ocupado = false
+            }
+        }.start()
     }
 
     // ---------------------------------------------------------------- elegir ZIP
@@ -602,6 +649,31 @@ class GitHub(private val token: String, private val usuario: String, private val
             return "main"
         }
         return ramaDefecto
+    }
+
+    /** Todos los repositorios de la cuenta del token: nombre completo, URL y visibilidad. */
+    fun listarRepos(): List<Triple<String, String, String>> {
+        val resultado = mutableListOf<Triple<String, String, String>>()
+        var pagina = 1
+        while (pagina <= 5) {
+            val r = pedir("GET", "/user/repos?per_page=100&page=$pagina&sort=updated")
+            if (r.codigo != 200) exigir(r, 200)
+            val lista = JSONArray(r.texto)
+            if (lista.length() == 0) break
+            for (i in 0 until lista.length()) {
+                val repo = lista.getJSONObject(i)
+                resultado.add(
+                    Triple(
+                        repo.optString("full_name", ""),
+                        repo.optString("html_url", ""),
+                        if (repo.optBoolean("private", false)) "privado" else "público"
+                    )
+                )
+            }
+            if (lista.length() < 100) break
+            pagina++
+        }
+        return resultado
     }
 
     fun ramaDefecto(): String {

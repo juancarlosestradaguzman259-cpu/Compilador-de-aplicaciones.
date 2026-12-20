@@ -535,7 +535,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val zipBytes = gh.descargarArtefacto(runId)
         val apkBytes = extraerApk(zipBytes)
             ?: throw Exception("La compilación no produjo ningún APK.")
-        val nombre = "app-compilada-${System.currentTimeMillis()}.apk"
+        val nombre = gh.repo.trimEnd('.') + ".apk"
         val uri = guardarEnDescargas(nombre, apkBytes)
         decir("APK descargado y guardado en Descargas como $nombre. Abriendo el instalador.")
         runOnUiThread {
@@ -595,6 +595,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 branches: [ main ]
               workflow_dispatch:
 
+            permissions:
+              contents: write
+
             jobs:
               build:
                 runs-on: ubuntu-latest
@@ -613,17 +616,29 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                   - name: Compilar
                     run: gradle assembleDebug --no-daemon --stacktrace
 
+                  - name: Ponerle su nombre al APK
+                    run: |
+                      NOMBRE=$(echo "${'$'}{{ github.event.repository.name }}" | sed 's/\.*${'$'}//')
+                      cp app/build/outputs/apk/debug/app-debug.apk "${'$'}NOMBRE.apk"
+                      echo "NOMBRE=${'$'}NOMBRE" >> "${'$'}GITHUB_ENV"
+
                   - name: Subir el APK
                     uses: actions/upload-artifact@v4
                     with:
-                      name: APK-compilado
-                      path: app/build/outputs/apk/debug/app-debug.apk
+                      name: ${'$'}{{ github.event.repository.name }}
+                      path: "*.apk"
+
+                  - name: Publicar el APK con su nombre, sin ZIP
+                    env:
+                      GH_TOKEN: ${'$'}{{ github.token }}
+                    run: |
+                      gh release create ultima-version "${'$'}NOMBRE.apk" --title "Última versión" --notes "APK compilado automáticamente." || gh release upload ultima-version "${'$'}NOMBRE.apk" --clobber
         """.trimIndent() + "\n"
     }
 }
 
 /** Cliente mínimo de la API de GitHub para subir código y compilar con Actions. */
-class GitHub(private val token: String, private val usuario: String, private val repo: String) {
+class GitHub(private val token: String, private val usuario: String, val repo: String) {
 
     data class Ejecucion(val id: Long, val estado: String, val conclusion: String?) {
         fun estadoEnEspanol(): String = when {

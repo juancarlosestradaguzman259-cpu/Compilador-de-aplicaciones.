@@ -1,0 +1,719 @@
+package com.gg.compiladoraccesible
+
+import android.app.Activity
+import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
+import android.text.InputType
+import android.util.Base64
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+
+/**
+ * Compilador accesible: sube un proyecto Android en ZIP a GitHub,
+ * lo compila con GitHub Actions y descarga el APK, todo con botones
+ * grandes, avisos para TalkBack y voz propia opcional.
+ */
+class MainActivity : Activity(), TextToSpeech.OnInitListener {
+
+    private lateinit var estado: TextView
+    private lateinit var campoToken: EditText
+    private lateinit var campoUsuario: EditText
+    private lateinit var campoRepo: EditText
+    private lateinit var campoRama: EditText
+    private lateinit var infoZip: TextView
+
+    private var zipUri: Uri? = null
+    private var zipNombre = ""
+    private var ocupado = false
+    private var vozActiva = true
+    private var tts: TextToSpeech? = null
+    private var ttsListo = false
+    private var ultimaEjecucionId = 0L
+
+    private val prefs by lazy { getSharedPreferences("compilador", MODE_PRIVATE) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        tts = TextToSpeech(this, this)
+
+        val scroll = ScrollView(this)
+        val raiz = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(40))
+        }
+        scroll.addView(raiz)
+        setContentView(scroll)
+
+        fun agregar(v: View) {
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(6), 0, dp(6)) }
+            raiz.addView(v, lp)
+        }
+
+        agregar(TextView(this).apply {
+            text = "Compilador accesible"
+            textSize = 28f
+            isAccessibilityHeading = true
+        })
+        agregar(texto("Compila aplicaciones Android usando GitHub Actions, sin entrar a la página de GitHub."))
+
+        estado = TextView(this).apply {
+            text = "Bienvenido. Primero guarda tu token de GitHub y elige el ZIP de tu proyecto."
+            textSize = 20f
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        agregar(estado)
+
+        agregar(encabezado("Paso 1. Tu cuenta de GitHub"))
+        agregar(texto("Token de GitHub. Se guarda solo en este teléfono."))
+        campoToken = campo("Pega aquí tu token", esClave = true)
+        campoToken.setText(prefs.getString("token", ""))
+        agregar(campoToken)
+        agregar(texto("Tu usuario de GitHub."))
+        campoUsuario = campo("Por ejemplo, miusuario")
+        campoUsuario.setText(prefs.getString("usuario", ""))
+        agregar(campoUsuario)
+        agregar(texto("Nombre del repositorio. Si no existe, se crea solo."))
+        campoRepo = campo("Por ejemplo, MiAplicacion")
+        campoRepo.setText(prefs.getString("repo", ""))
+        agregar(campoRepo)
+        agregar(texto("Rama. Normalmente main."))
+        campoRama = campo("main")
+        campoRama.setText(prefs.getString("rama", "main"))
+        agregar(campoRama)
+        agregar(boton("Guardar mis datos") { guardarDatos(avisar = true) })
+        agregar(boton("Cómo crear mi token de GitHub") { instruccionesToken() })
+        agregar(boton("Abrir la página para crear el token") {
+            abrirUrl("https://github.com/settings/tokens/new?scopes=repo,workflow&description=CompiladorAccesible")
+        })
+
+        agregar(encabezado("Paso 2. Tu proyecto"))
+        infoZip = texto("Todavía no has elegido ningún ZIP.")
+        agregar(infoZip)
+        agregar(boton("Elegir el ZIP del proyecto") { elegirZip() })
+
+        agregar(encabezado("Paso 3. Compilar"))
+        agregar(boton("Subir el proyecto y compilar") { subirYCompilar() })
+        agregar(boton("Compilar el repositorio sin subir nada") { soloCompilar() })
+        agregar(boton("Revisar la última compilación") { revisarUltima() })
+        agregar(boton("Descargar el APK de la última compilación") { descargarUltimo() })
+
+        agregar(encabezado("Voz"))
+        agregar(boton("Activar o silenciar la voz de la app") {
+            vozActiva = !vozActiva
+            decir(if (vozActiva) "Voz activada." else "Voz silenciada. TalkBack seguirá leyendo los avisos.")
+        })
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            val r = tts?.setLanguage(Locale("es", "MX"))
+            if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts?.setLanguage(Locale("es"))
+            }
+            ttsListo = true
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+
+    // ---------------------------------------------------------------- interfaz
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun encabezado(t: String) = TextView(this).apply {
+        text = t
+        textSize = 23f
+        isAccessibilityHeading = true
+        setPadding(0, dp(18), 0, 0)
+    }
+
+    private fun texto(t: String) = TextView(this).apply {
+        text = t
+        textSize = 18f
+    }
+
+    private fun campo(pista: String, esClave: Boolean = false) = EditText(this).apply {
+        hint = pista
+        textSize = 20f
+        minHeight = dp(64)
+        inputType = if (esClave)
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        else
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    }
+
+    private fun boton(t: String, accion: () -> Unit) = Button(this).apply {
+        text = t
+        textSize = 20f
+        isAllCaps = false
+        minHeight = dp(76)
+        contentDescription = t
+        setOnClickListener { accion() }
+    }
+
+    /** Muestra el aviso en pantalla, TalkBack lo lee y la app lo dice en voz alta. */
+    private fun decir(mensaje: String) {
+        runOnUiThread {
+            estado.text = mensaje
+            estado.announceForAccessibility(mensaje)
+            if (vozActiva && ttsListo) {
+                tts?.speak(mensaje, TextToSpeech.QUEUE_FLUSH, null, "estado")
+            }
+        }
+    }
+
+    private fun abrirUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            decir("No encontré un navegador para abrir la página.")
+        }
+    }
+
+    private fun instruccionesToken() {
+        decir(
+            "Para crear tu token: toca el botón Abrir la página para crear el token. " +
+            "Inicia sesión en GitHub. La página ya marca los permisos repo y workflow. " +
+            "Baja hasta el botón Generate token y tócalo. Copia el token que aparece, " +
+            "vuelve aquí y pégalo en el campo del token. Guárdalo bien, porque GitHub solo lo muestra una vez."
+        )
+    }
+
+    private fun guardarDatos(avisar: Boolean): Boolean {
+        val token = campoToken.text.toString().trim()
+        val usuario = campoUsuario.text.toString().trim()
+        val repo = campoRepo.text.toString().trim()
+        val rama = campoRama.text.toString().trim().ifEmpty { "main" }
+        if (token.isEmpty() || usuario.isEmpty() || repo.isEmpty()) {
+            decir("Faltan datos. Necesito tu token, tu usuario de GitHub y el nombre del repositorio.")
+            return false
+        }
+        prefs.edit()
+            .putString("token", token)
+            .putString("usuario", usuario)
+            .putString("repo", repo)
+            .putString("rama", rama)
+            .apply()
+        if (avisar) decir("Datos guardados en este teléfono.")
+        return true
+    }
+
+    // ---------------------------------------------------------------- elegir ZIP
+
+    private fun elegirZip() {
+        if (ocupado) { decir("Espera, estoy trabajando."); return }
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed"))
+        }
+        startActivityForResult(i, 1)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode != 1) return
+        if (resultCode != RESULT_OK || uri == null) {
+            decir("No elegiste ningún archivo.")
+            return
+        }
+        zipUri = uri
+        zipNombre = nombreDe(uri)
+        infoZip.text = "ZIP elegido: $zipNombre"
+        decir("ZIP elegido: $zipNombre. Ahora toca Subir el proyecto y compilar.")
+    }
+
+    private fun nombreDe(uri: Uri): String {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) return c.getString(0) ?: "proyecto.zip"
+            }
+        } catch (e: Exception) { }
+        return "proyecto.zip"
+    }
+
+    // ---------------------------------------------------------------- acciones
+
+    private fun subirYCompilar() {
+        if (ocupado) { decir("Espera, estoy trabajando."); return }
+        if (!guardarDatos(avisar = false)) return
+        val uri = zipUri
+        if (uri == null) {
+            decir("Primero elige el ZIP de tu proyecto con el botón Elegir el ZIP del proyecto.")
+            return
+        }
+        ocupado = true
+        Thread {
+            try {
+                val archivos = leerZip(uri)
+                if (archivos.isEmpty()) throw Exception("El ZIP no trae archivos del proyecto.")
+                decir("Leí ${archivos.size} archivos del ZIP. Subiendo el proyecto a GitHub.")
+                val gh = GitHub(token(), usuario(), repo())
+                val rama = gh.asegurarRepo(rama())
+                gh.subirArchivos(rama, archivos)
+                decir("Proyecto subido. Arrancando la compilación en GitHub Actions.")
+                val runId = gh.compilarYEsperar(rama) { decir(it) }
+                ultimaEjecucionId = runId
+                descargarApk(gh, runId)
+            } catch (e: Exception) {
+                decir("Algo salió mal. ${mensajeClaro(e)}")
+            } finally {
+                ocupado = false
+            }
+        }.start()
+    }
+
+    private fun soloCompilar() {
+        if (ocupado) { decir("Espera, estoy trabajando."); return }
+        if (!guardarDatos(avisar = false)) return
+        ocupado = true
+        Thread {
+            try {
+                val gh = GitHub(token(), usuario(), repo())
+                decir("Arrancando la compilación del repositorio ${repo()}.")
+                val runId = gh.compilarYEsperar(rama()) { decir(it) }
+                ultimaEjecucionId = runId
+                descargarApk(gh, runId)
+            } catch (e: Exception) {
+                decir("Algo salió mal. ${mensajeClaro(e)}")
+            } finally {
+                ocupado = false
+            }
+        }.start()
+    }
+
+    private fun revisarUltima() {
+        if (ocupado) { decir("Espera, estoy trabajando."); return }
+        if (!guardarDatos(avisar = false)) return
+        ocupado = true
+        Thread {
+            try {
+                val gh = GitHub(token(), usuario(), repo())
+                val run = gh.ultimaEjecucion()
+                    ?: throw Exception("Todavía no hay ninguna compilación en este repositorio.")
+                ultimaEjecucionId = run.id
+                decir("Última compilación: ${run.estadoEnEspanol()}.")
+            } catch (e: Exception) {
+                decir("Algo salió mal. ${mensajeClaro(e)}")
+            } finally {
+                ocupado = false
+            }
+        }.start()
+    }
+
+    private fun descargarUltimo() {
+        if (ocupado) { decir("Espera, estoy trabajando."); return }
+        if (!guardarDatos(avisar = false)) return
+        ocupado = true
+        Thread {
+            try {
+                val gh = GitHub(token(), usuario(), repo())
+                var runId = ultimaEjecucionId
+                if (runId == 0L) {
+                    val run = gh.ultimaEjecucion()
+                        ?: throw Exception("Todavía no hay ninguna compilación en este repositorio.")
+                    runId = run.id
+                    ultimaEjecucionId = runId
+                }
+                descargarApk(gh, runId)
+            } catch (e: Exception) {
+                decir("Algo salió mal. ${mensajeClaro(e)}")
+            } finally {
+                ocupado = false
+            }
+        }.start()
+    }
+
+    private fun token() = campoToken.text.toString().trim()
+    private fun usuario() = campoUsuario.text.toString().trim()
+    private fun repo() = campoRepo.text.toString().trim()
+    private fun rama() = campoRama.text.toString().trim().ifEmpty { "main" }
+
+    private fun mensajeClaro(e: Exception): String {
+        val m = e.message ?: "error desconocido"
+        return when {
+            m.contains("401") || m.contains("Bad credentials", true) ->
+                "GitHub rechazó tu token. Revisa que esté bien pegado y que no haya vencido."
+            m.contains("403") && m.contains("workflow", true) ->
+                "Tu token no tiene permiso de workflow. Crea uno nuevo marcando repo y workflow."
+            m.contains("404") ->
+                "GitHub no encontró el repositorio o tu token no tiene acceso a él. Revisa el usuario y el nombre del repositorio."
+            m.contains("422") ->
+                "GitHub rechazó un archivo. Detalle: $m"
+            else -> m
+        }
+    }
+
+    // ---------------------------------------------------------------- ZIP
+
+    /** Lee el ZIP y devuelve ruta -> bytes, quitando la carpeta raíz si viene una sola. */
+    private fun leerZip(uri: Uri): Map<String, ByteArray> {
+        val entrada = contentResolver.openInputStream(uri)
+            ?: throw Exception("No pude abrir el ZIP.")
+        val crudos = LinkedHashMap<String, ByteArray>()
+        ZipInputStream(entrada).use { zip ->
+            var e: ZipEntry? = zip.nextEntry
+            while (e != null) {
+                val nombre = e.name.replace('\\', '/')
+                if (!e.isDirectory && esArchivoUtil(nombre)) {
+                    val salida = ByteArrayOutputStream()
+                    zip.copyTo(salida)
+                    if (salida.size() > 25 * 1024 * 1024) {
+                        throw Exception("El archivo $nombre es demasiado grande para subirlo así.")
+                    }
+                    crudos[nombre] = salida.toByteArray()
+                }
+                zip.closeEntry()
+                e = zip.nextEntry
+            }
+        }
+        // Si todo viene dentro de una sola carpeta, se quita ese prefijo.
+        val prefijos = crudos.keys.map { it.substringBefore('/') }.toSet()
+        val hayRaiz = crudos.keys.any { !it.contains('/') }
+        val archivos = LinkedHashMap<String, ByteArray>()
+        if (prefijos.size == 1 && !hayRaiz) {
+            val prefijo = prefijos.first() + "/"
+            for ((ruta, bytes) in crudos) archivos[ruta.removePrefix(prefijo)] = bytes
+        } else {
+            archivos.putAll(crudos)
+        }
+        // Si el proyecto no trae workflow, se agrega uno estándar para Android.
+        if (!archivos.keys.any { it.startsWith(".github/workflows/") }) {
+            archivos[".github/workflows/build.yml"] = WORKFLOW_ESTANDAR.toByteArray()
+        }
+        return archivos
+    }
+
+    private fun esArchivoUtil(ruta: String): Boolean {
+        val partes = ruta.split('/')
+        if (partes.any { it == ".git" || it == ".gradle" || it == "build" || it == "__MACOSX" }) return false
+        if (ruta.endsWith("local.properties")) return false
+        if (ruta.endsWith(".DS_Store")) return false
+        return true
+    }
+
+    // ---------------------------------------------------------------- descargar APK
+
+    private fun descargarApk(gh: GitHub, runId: Long) {
+        decir("Compilación terminada bien. Descargando el APK.")
+        val zipBytes = gh.descargarArtefacto(runId)
+        val apkBytes = extraerApk(zipBytes)
+            ?: throw Exception("La compilación no produjo ningún APK.")
+        val nombre = "app-compilada-${System.currentTimeMillis()}.apk"
+        val uri = guardarEnDescargas(nombre, apkBytes)
+        decir("APK descargado y guardado en Descargas como $nombre. Abriendo el instalador.")
+        runOnUiThread {
+            try {
+                val i = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(i)
+            } catch (e: Exception) {
+                decir("El APK quedó en Descargas. Ábrelo desde ahí para instalarlo.")
+            }
+        }
+    }
+
+    private fun extraerApk(zipBytes: ByteArray): ByteArray? {
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zip ->
+            var e: ZipEntry? = zip.nextEntry
+            while (e != null) {
+                if (!e.isDirectory && e.name.endsWith(".apk", ignoreCase = true)) {
+                    val salida = ByteArrayOutputStream()
+                    zip.copyTo(salida)
+                    return salida.toByteArray()
+                }
+                zip.closeEntry()
+                e = zip.nextEntry
+            }
+        }
+        return null
+    }
+
+    private fun guardarEnDescargas(nombre: String, bytes: ByteArray): Uri {
+        val valores = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, nombre)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+            if (Build.VERSION.SDK_INT >= 29) {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+        }
+        val coleccion = if (Build.VERSION.SDK_INT >= 29)
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        else
+            MediaStore.Files.getContentUri("external")
+        val uri = contentResolver.insert(coleccion, valores)
+            ?: throw Exception("No pude guardar el APK en Descargas.")
+        contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            ?: throw Exception("No pude guardar el APK en Descargas.")
+        return uri
+    }
+
+    companion object {
+        private val WORKFLOW_ESTANDAR = """
+            name: Compilar APK
+
+            on:
+              push:
+                branches: [ main ]
+              workflow_dispatch:
+
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+
+                  - uses: actions/setup-java@v4
+                    with:
+                      distribution: temurin
+                      java-version: 17
+
+                  - uses: gradle/actions/setup-gradle@v4
+                    with:
+                      gradle-version: 8.7
+
+                  - name: Compilar
+                    run: gradle assembleDebug --no-daemon --stacktrace
+
+                  - name: Subir el APK
+                    uses: actions/upload-artifact@v4
+                    with:
+                      name: APK-compilado
+                      path: app/build/outputs/apk/debug/app-debug.apk
+        """.trimIndent() + "\n"
+    }
+}
+
+/** Cliente mínimo de la API de GitHub para subir código y compilar con Actions. */
+class GitHub(private val token: String, private val usuario: String, private val repo: String) {
+
+    data class Ejecucion(val id: Long, val estado: String, val conclusion: String?) {
+        fun estadoEnEspanol(): String = when {
+            estado == "queued" -> "en cola"
+            estado == "in_progress" -> "compilando todavía"
+            conclusion == "success" -> "terminó bien"
+            conclusion == "failure" -> "falló"
+            conclusion == "cancelled" -> "fue cancelada"
+            else -> "$estado ${conclusion ?: ""}".trim()
+        }
+    }
+
+    private data class Respuesta(val codigo: Int, val texto: String, val bytes: ByteArray)
+
+    private fun pedir(metodo: String, ruta: String, cuerpo: JSONObject? = null): Respuesta {
+        var url = URL("https://api.github.com$ruta")
+        var redirecciones = 0
+        while (true) {
+            val con = url.openConnection() as HttpURLConnection
+            con.requestMethod = metodo
+            con.connectTimeout = 30000
+            con.readTimeout = 120000
+            con.instanceFollowRedirects = false
+            con.setRequestProperty("Authorization", "Bearer $token")
+            con.setRequestProperty("Accept", "application/vnd.github+json")
+            con.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            con.setRequestProperty("User-Agent", "CompiladorAccesible")
+            if (cuerpo != null) {
+                con.doOutput = true
+                con.setRequestProperty("Content-Type", "application/json")
+                con.outputStream.use { it.write(cuerpo.toString().toByteArray()) }
+            }
+            val codigo = con.responseCode
+            if (codigo in 301..308 && redirecciones < 5) {
+                val destino = con.getHeaderField("Location") ?: break
+                url = URL(destino)
+                redirecciones++
+                continue
+            }
+            val flujo = if (codigo in 200..299) con.inputStream else con.errorStream
+            val bytes = flujo?.readBytes() ?: ByteArray(0)
+            return Respuesta(codigo, String(bytes, Charsets.UTF_8), bytes)
+        }
+        throw Exception("GitHub redirigió demasiadas veces.")
+    }
+
+    private fun exigir(r: Respuesta, vararg codigos: Int): JSONObject {
+        if (r.codigo !in codigos) {
+            val detalle = try {
+                JSONObject(r.texto).optString("message", r.texto)
+            } catch (e: Exception) { r.texto }
+            throw Exception("GitHub respondió ${r.codigo}: $detalle")
+        }
+        return if (r.texto.isBlank()) JSONObject() else JSONObject(r.texto)
+    }
+
+    private fun codificar(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+
+    /** Crea el repositorio si no existe y devuelve la rama a usar. */
+    fun asegurarRepo(ramaPedida: String): String {
+        val r = pedir("GET", "/repos/$usuario/$repo")
+        if (r.codigo == 200) {
+            val datos = JSONObject(r.texto)
+            val ramaDefecto = datos.optString("default_branch", ramaPedida)
+            // Si el repo está vacío, se inicializa con un README.
+            val ref = pedir("GET", "/repos/$usuario/$repo/git/ref/heads/${codificar(ramaDefecto)}")
+            if (ref.codigo == 404) {
+                val cuerpo = JSONObject()
+                    .put("message", "Inicio")
+                    .put("content", Base64.encodeToString("# $repo\n".toByteArray(), Base64.NO_WRAP))
+                exigir(pedir("PUT", "/repos/$usuario/$repo/contents/README.md", cuerpo), 200, 201)
+                return "main"
+            }
+            return if (ramaPedida.isBlank()) ramaDefecto else ramaPedida
+        }
+        if (r.codigo != 404) exigir(r, 200)
+        val cuerpo = JSONObject()
+            .put("name", repo)
+            .put("private", true)
+            .put("auto_init", true)
+            .put("description", "Proyecto compilado con Compilador Accesible")
+        exigir(pedir("POST", "/user/repos", cuerpo), 201)
+        return "main"
+    }
+
+    /** Sube todos los archivos en un solo commit usando la API de Git. */
+    fun subirArchivos(rama: String, archivos: Map<String, ByteArray>) {
+        val ref = exigir(
+            pedir("GET", "/repos/$usuario/$repo/git/ref/heads/${codificar(rama)}"), 200
+        )
+        val commitPadre = ref.getJSONObject("object").getString("sha")
+        val commit = exigir(pedir("GET", "/repos/$usuario/$repo/git/commits/$commitPadre"), 200)
+        val arbolBase = commit.getJSONObject("tree").getString("sha")
+
+        val arbol = JSONArray()
+        for ((ruta, bytes) in archivos) {
+            val blob = exigir(
+                pedir(
+                    "POST", "/repos/$usuario/$repo/git/blobs",
+                    JSONObject()
+                        .put("content", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        .put("encoding", "base64")
+                ), 201
+            )
+            arbol.put(
+                JSONObject()
+                    .put("path", ruta)
+                    .put("mode", "100644")
+                    .put("type", "blob")
+                    .put("sha", blob.getString("sha"))
+            )
+        }
+        val nuevoArbol = exigir(
+            pedir(
+                "POST", "/repos/$usuario/$repo/git/trees",
+                JSONObject().put("base_tree", arbolBase).put("tree", arbol)
+            ), 201
+        )
+        val nuevoCommit = exigir(
+            pedir(
+                "POST", "/repos/$usuario/$repo/git/commits",
+                JSONObject()
+                    .put("message", "Proyecto subido con Compilador Accesible")
+                    .put("tree", nuevoArbol.getString("sha"))
+                    .put("parents", JSONArray().put(commitPadre))
+            ), 201
+        )
+        exigir(
+            pedir(
+                "PATCH", "/repos/$usuario/$repo/git/refs/heads/${codificar(rama)}",
+                JSONObject().put("sha", nuevoCommit.getString("sha")).put("force", false)
+            ), 200
+        )
+    }
+
+    fun ultimaEjecucion(): Ejecucion? {
+        val r = pedir("GET", "/repos/$usuario/$repo/actions/runs?per_page=1")
+        val datos = exigir(r, 200)
+        val lista = datos.optJSONArray("workflow_runs") ?: return null
+        if (lista.length() == 0) return null
+        val run = lista.getJSONObject(0)
+        return Ejecucion(
+            run.getLong("id"),
+            run.optString("status", ""),
+            if (run.isNull("conclusion")) null else run.optString("conclusion")
+        )
+    }
+
+    /** Arranca el workflow build.yml (o espera el que disparó la subida) y vigila hasta que termina. */
+    fun compilarYEsperar(rama: String, avisar: (String) -> Unit): Long {
+        // La subida ya pudo disparar una compilación; se espera un poco a que aparezca.
+        var run: Ejecucion? = null
+        for (intento in 1..6) {
+            Thread.sleep(5000)
+            run = ultimaEjecucion()
+            if (run != null && run.estado != "completed") break
+            if (intento == 3 && (run == null || run.estado == "completed")) {
+                // No arrancó sola: se arranca a mano.
+                val r = pedir(
+                    "POST",
+                    "/repos/$usuario/$repo/actions/workflows/build.yml/dispatches",
+                    JSONObject().put("ref", rama)
+                )
+                if (r.codigo != 204) exigir(r, 204)
+            }
+        }
+        if (run == null) throw Exception("La compilación no arrancó. Revisa que el repositorio tenga el archivo .github/workflows/build.yml.")
+        var ultimoAviso = ""
+        var minutos = 0
+        while (run!!.estado != "completed") {
+            val aviso = "Compilando. Estado: ${run.estadoEnEspanol()}."
+            if (aviso != ultimoAviso) { avisar(aviso); ultimoAviso = aviso }
+            Thread.sleep(15000)
+            minutos++
+            if (minutos > 80) throw Exception("La compilación lleva más de 20 minutos. Revisa el estado con el botón Revisar la última compilación.")
+            run = ultimaEjecucion() ?: run
+        }
+        if (run.conclusion != "success") {
+            throw Exception("La compilación ${run.estadoEnEspanol()}. Entra a la pestaña Actions de tu repositorio para ver el error, o pídeme ayuda con el mensaje del paso que falló.")
+        }
+        return run.id
+    }
+
+    /** Descarga el primer artefacto de la ejecución (viene en ZIP). */
+    fun descargarArtefacto(runId: Long): ByteArray {
+        val datos = exigir(pedir("GET", "/repos/$usuario/$repo/actions/runs/$runId/artifacts"), 200)
+        val lista = datos.optJSONArray("artifacts")
+        if (lista == null || lista.length() == 0) {
+            throw Exception("La compilación terminó pero no dejó ningún artefacto para descargar.")
+        }
+        val id = lista.getJSONObject(0).getLong("id")
+        val r = pedir("GET", "/repos/$usuario/$repo/actions/artifacts/$id/zip")
+        if (r.codigo !in 200..299) exigir(r, 200)
+        return r.bytes
+    }
+}

@@ -504,8 +504,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             archivos.putAll(crudos)
         }
         // Si el proyecto no trae workflow, se agrega uno estándar para Android.
-        if (!archivos.keys.any { it.startsWith(".github/workflows/") }) {
+        // Si su workflow usa setup-android, también se cambia por el estándar:
+        // ese paso suele fallar y el servidor de GitHub ya trae el Android SDK.
+        val workflows = archivos.keys.filter { it.startsWith(".github/workflows/") }
+        val usaSetupAndroid = workflows.any {
+            String(archivos[it] ?: ByteArray(0)).contains("setup-android")
+        }
+        if (workflows.isEmpty() || usaSetupAndroid) {
+            for (w in workflows) archivos.remove(w)
             archivos[".github/workflows/build.yml"] = WORKFLOW_ESTANDAR.toByteArray()
+            if (usaSetupAndroid) {
+                decir("El workflow de tu proyecto usaba un paso que suele fallar. Lo cambié por el workflow estándar que sí compila.")
+            }
         }
         return archivos
     }

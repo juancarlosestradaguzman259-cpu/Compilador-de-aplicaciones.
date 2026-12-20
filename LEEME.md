@@ -9,7 +9,8 @@ botones grandes, avisos para TalkBack y voz propia.
   "Cargar mis repositorios con mi token" muestra todos los repositorios
   que ya tienes creados como botones para elegir uno, sin escribir la URL.
   También puedes pegar la URL del repositorio si prefieres.
-- Los repositorios los creas tú en GitHub; la app no crea repositorios.
+- Crear repositorios nuevos, públicos o privados, desde la misma app
+  con el puro token; el repositorio creado queda elegido automáticamente.
 - Elegir el ZIP de un proyecto Android y subirlo todo en un solo commit
   (incluido el workflow; si el ZIP no trae workflow, agrega uno estándar).
 - Arrancar la compilación en GitHub Actions y avisar el progreso en voz alta.
@@ -18,7 +19,8 @@ botones grandes, avisos para TalkBack y voz propia.
   compilación y descargar su APK.
 
 ## Cómo se usa
-1. Crea tu repositorio en GitHub.
+1. Crea tu repositorio en GitHub o desde la app con el botón
+   "Crear repositorio público" o "Crear repositorio privado".
 2. En la app pega tu token y la URL del repositorio, por ejemplo
    https://github.com/tu-usuario/tu-repositorio
 3. Elige el ZIP de tu proyecto y toca "Subir el proyecto y compilar".

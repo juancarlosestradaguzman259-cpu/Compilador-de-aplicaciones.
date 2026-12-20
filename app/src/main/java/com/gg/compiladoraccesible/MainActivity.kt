@@ -41,6 +41,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var campoToken: EditText
     private lateinit var campoUrlRepo: EditText
     private lateinit var listaRepos: LinearLayout
+    private lateinit var campoNuevoRepo: EditText
     private lateinit var infoZip: TextView
 
     private var zipUri: Uri? = null
@@ -94,7 +95,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         campoToken = campo("Pega aquí tu token", esClave = true)
         campoToken.setText(prefs.getString("token", ""))
         agregar(campoToken)
-        agregar(texto("URL de tu repositorio. El repositorio lo creas tú en GitHub; la app no crea repositorios."))
+        agregar(texto("URL de tu repositorio. Puedes elegir uno de tu lista, pegar su URL o crear uno nuevo más abajo."))
         campoUrlRepo = campo("https://github.com/tu-usuario/tu-repositorio")
         campoUrlRepo.setText(prefs.getString("urlRepo", ""))
         agregar(campoUrlRepo)
@@ -103,6 +104,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         agregar(texto("Tus repositorios aparecerán aquí como botones. Toca uno para elegirlo."))
         listaRepos = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         agregar(listaRepos)
+        agregar(encabezado("Crear un repositorio nuevo"))
+        agregar(texto("Nombre del repositorio nuevo. Solo letras, números, guiones y puntos."))
+        campoNuevoRepo = campo("Por ejemplo, MiNuevaAplicacion")
+        agregar(campoNuevoRepo)
+        agregar(boton("Crear repositorio público") { crearRepo(privado = false) })
+        agregar(boton("Crear repositorio privado") { crearRepo(privado = true) })
         agregar(boton("Cómo crear mi token de GitHub") { instruccionesToken() })
         agregar(boton("Abrir la página para crear el token") {
             abrirUrl("https://github.com/settings/tokens/new?scopes=repo,workflow&description=CompiladorAccesible")
@@ -275,6 +282,40 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             } catch (e: Exception) {
                 decir("Algo salió mal. ${mensajeClaro(e)}")
             } finally {
+                ocupado = false
+            }
+        }.start()
+    }
+
+    /** Crea un repositorio nuevo en la cuenta del token y lo deja elegido. */
+    private fun crearRepo(privado: Boolean) {
+        if (ocupado) { decir("Espera, estoy trabajando."); return }
+        val token = campoToken.text.toString().trim()
+        val nombre = campoNuevoRepo.text.toString().trim()
+        if (token.isEmpty()) {
+            decir("Primero pega tu token de GitHub. Con el puro token creo el repositorio.")
+            return
+        }
+        if (nombre.isEmpty()) {
+            decir("Escribe el nombre del repositorio nuevo.")
+            return
+        }
+        prefs.edit().putString("token", token).apply()
+        ocupado = true
+        decir("Creando el repositorio $nombre.")
+        Thread {
+            try {
+                val url = GitHub(token, "", "").crearRepo(nombre, privado)
+                runOnUiThread {
+                    campoUrlRepo.setText(url)
+                    campoNuevoRepo.setText("")
+                }
+                prefs.edit().putString("urlRepo", url).apply()
+                decir("Repositorio $nombre creado y ya quedó elegido. Ahora elige el ZIP de tu proyecto y compila.")
+                ocupado = false
+                cargarRepos()
+            } catch (e: Exception) {
+                decir("Algo salió mal. ${mensajeClaro(e)}")
                 ocupado = false
             }
         }.start()
@@ -635,7 +676,7 @@ class GitHub(private val token: String, private val usuario: String, private val
     fun asegurarRepo(): String {
         val r = pedir("GET", "/repos/$usuario/$repo")
         if (r.codigo == 404) {
-            throw Exception("Ese repositorio no existe o tu token no tiene acceso a él. Créalo primero en GitHub y revisa que la URL esté bien escrita.")
+            throw Exception("Ese repositorio no existe o tu token no tiene acceso a él. Créalo con el botón Crear repositorio o revisa que la URL esté bien escrita.")
         }
         val datos = exigir(r, 200)
         val ramaDefecto = datos.optString("default_branch", "main").ifEmpty { "main" }
@@ -676,10 +717,24 @@ class GitHub(private val token: String, private val usuario: String, private val
         return resultado
     }
 
+    /** Crea un repositorio en la cuenta del token y devuelve su URL. */
+    fun crearRepo(nombre: String, privado: Boolean): String {
+        val cuerpo = JSONObject()
+            .put("name", nombre)
+            .put("private", privado)
+            .put("auto_init", true)
+            .put("description", "Repositorio creado con Compilador Accesible")
+        val r = pedir("POST", "/user/repos", cuerpo)
+        if (r.codigo == 422) {
+            throw Exception("GitHub no creó el repositorio. Puede que ya exista uno con ese nombre; elige otro nombre o selecciónalo de tu lista.")
+        }
+        return exigir(r, 201).optString("html_url", "")
+    }
+
     fun ramaDefecto(): String {
         val r = pedir("GET", "/repos/$usuario/$repo")
         if (r.codigo == 404) {
-            throw Exception("Ese repositorio no existe o tu token no tiene acceso a él. Créalo primero en GitHub y revisa que la URL esté bien escrita.")
+            throw Exception("Ese repositorio no existe o tu token no tiene acceso a él. Créalo con el botón Crear repositorio o revisa que la URL esté bien escrita.")
         }
         return exigir(r, 200).optString("default_branch", "main").ifEmpty { "main" }
     }

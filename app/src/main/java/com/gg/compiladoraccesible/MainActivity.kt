@@ -39,9 +39,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private lateinit var estado: TextView
     private lateinit var campoToken: EditText
-    private lateinit var campoUsuario: EditText
-    private lateinit var campoRepo: EditText
-    private lateinit var campoRama: EditText
+    private lateinit var campoUrlRepo: EditText
     private lateinit var infoZip: TextView
 
     private var zipUri: Uri? = null
@@ -83,30 +81,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         agregar(texto("Compila aplicaciones Android usando GitHub Actions, sin entrar a la página de GitHub."))
 
         estado = TextView(this).apply {
-            text = "Bienvenido. Primero guarda tu token de GitHub y elige el ZIP de tu proyecto."
+            text = "Bienvenido. Solo necesitas tu token de GitHub y la URL de tu repositorio. El repositorio lo creas tú en GitHub."
             textSize = 20f
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             setPadding(0, dp(8), 0, dp(8))
         }
         agregar(estado)
 
-        agregar(encabezado("Paso 1. Tu cuenta de GitHub"))
-        agregar(texto("Token de GitHub. Se guarda solo en este teléfono."))
+        agregar(encabezado("Paso 1. Tu token y tu repositorio"))
+        agregar(texto("Token de GitHub. Es lo único que necesitas de tu cuenta. Se guarda solo en este teléfono."))
         campoToken = campo("Pega aquí tu token", esClave = true)
         campoToken.setText(prefs.getString("token", ""))
         agregar(campoToken)
-        agregar(texto("Tu usuario de GitHub."))
-        campoUsuario = campo("Por ejemplo, miusuario")
-        campoUsuario.setText(prefs.getString("usuario", ""))
-        agregar(campoUsuario)
-        agregar(texto("Nombre del repositorio. Si no existe, se crea solo."))
-        campoRepo = campo("Por ejemplo, MiAplicacion")
-        campoRepo.setText(prefs.getString("repo", ""))
-        agregar(campoRepo)
-        agregar(texto("Rama. Normalmente main."))
-        campoRama = campo("main")
-        campoRama.setText(prefs.getString("rama", "main"))
-        agregar(campoRama)
+        agregar(texto("URL de tu repositorio. El repositorio lo creas tú en GitHub; la app no crea repositorios."))
+        campoUrlRepo = campo("https://github.com/tu-usuario/tu-repositorio")
+        campoUrlRepo.setText(prefs.getString("urlRepo", ""))
+        agregar(campoUrlRepo)
         agregar(boton("Guardar mis datos") { guardarDatos(avisar = true) })
         agregar(boton("Cómo crear mi token de GitHub") { instruccionesToken() })
         agregar(boton("Abrir la página para crear el token") {
@@ -212,21 +202,35 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun guardarDatos(avisar: Boolean): Boolean {
         val token = campoToken.text.toString().trim()
-        val usuario = campoUsuario.text.toString().trim()
-        val repo = campoRepo.text.toString().trim()
-        val rama = campoRama.text.toString().trim().ifEmpty { "main" }
-        if (token.isEmpty() || usuario.isEmpty() || repo.isEmpty()) {
-            decir("Faltan datos. Necesito tu token, tu usuario de GitHub y el nombre del repositorio.")
+        val url = campoUrlRepo.text.toString().trim()
+        if (token.isEmpty() || url.isEmpty()) {
+            decir("Faltan datos. Solo necesito tu token de GitHub y la URL de tu repositorio.")
+            return false
+        }
+        if (analizarUrlRepo(url) == null) {
+            decir("Esa URL no parece de un repositorio de GitHub. Debe ser como https://github.com/tu-usuario/tu-repositorio")
             return false
         }
         prefs.edit()
             .putString("token", token)
-            .putString("usuario", usuario)
-            .putString("repo", repo)
-            .putString("rama", rama)
+            .putString("urlRepo", url)
             .apply()
-        if (avisar) decir("Datos guardados en este teléfono.")
+        if (avisar) decir("Datos guardados en este teléfono. Solo tu token y la URL del repositorio.")
         return true
+    }
+
+    /** Saca el dueño y el nombre del repositorio desde su URL. */
+    private fun analizarUrlRepo(url: String): Pair<String, String>? {
+        val limpia = url.trim()
+            .removePrefix("https://").removePrefix("http://")
+            .removePrefix("www.").removePrefix("github.com/")
+            .trim('/')
+        val partes = limpia.split('/').filter { it.isNotEmpty() }
+        if (partes.size < 2) return null
+        val dueno = partes[0]
+        val nombre = partes[1].removeSuffix(".git")
+        if (dueno.isBlank() || nombre.isBlank()) return null
+        return dueno to nombre
     }
 
     // ---------------------------------------------------------------- elegir ZIP
@@ -281,8 +285,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 val archivos = leerZip(uri)
                 if (archivos.isEmpty()) throw Exception("El ZIP no trae archivos del proyecto.")
                 decir("Leí ${archivos.size} archivos del ZIP. Subiendo el proyecto a GitHub.")
-                val gh = GitHub(token(), usuario(), repo())
-                val rama = gh.asegurarRepo(rama())
+                val (dueno, nombreRepo) = analizarUrlRepo(campoUrlRepo.text.toString())!!
+                val gh = GitHub(token(), dueno, nombreRepo)
+                val rama = gh.asegurarRepo()
                 gh.subirArchivos(rama, archivos)
                 decir("Proyecto subido. Arrancando la compilación en GitHub Actions.")
                 val runId = gh.compilarYEsperar(rama) { decir(it) }
@@ -302,9 +307,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         ocupado = true
         Thread {
             try {
-                val gh = GitHub(token(), usuario(), repo())
-                decir("Arrancando la compilación del repositorio ${repo()}.")
-                val runId = gh.compilarYEsperar(rama()) { decir(it) }
+                val (dueno, nombreRepo) = analizarUrlRepo(campoUrlRepo.text.toString())!!
+                val gh = GitHub(token(), dueno, nombreRepo)
+                decir("Arrancando la compilación del repositorio $nombreRepo.")
+                val runId = gh.compilarYEsperar(gh.ramaDefecto()) { decir(it) }
                 ultimaEjecucionId = runId
                 descargarApk(gh, runId)
             } catch (e: Exception) {
@@ -321,7 +327,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         ocupado = true
         Thread {
             try {
-                val gh = GitHub(token(), usuario(), repo())
+                val (dueno, nombreRepo) = analizarUrlRepo(campoUrlRepo.text.toString())!!
+                val gh = GitHub(token(), dueno, nombreRepo)
                 val run = gh.ultimaEjecucion()
                     ?: throw Exception("Todavía no hay ninguna compilación en este repositorio.")
                 ultimaEjecucionId = run.id
@@ -340,7 +347,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         ocupado = true
         Thread {
             try {
-                val gh = GitHub(token(), usuario(), repo())
+                val (dueno, nombreRepo) = analizarUrlRepo(campoUrlRepo.text.toString())!!
+                val gh = GitHub(token(), dueno, nombreRepo)
                 var runId = ultimaEjecucionId
                 if (runId == 0L) {
                     val run = gh.ultimaEjecucion()
@@ -358,9 +366,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun token() = campoToken.text.toString().trim()
-    private fun usuario() = campoUsuario.text.toString().trim()
-    private fun repo() = campoRepo.text.toString().trim()
-    private fun rama() = campoRama.text.toString().trim().ifEmpty { "main" }
 
     private fun mensajeClaro(e: Exception): String {
         val m = e.message ?: "error desconocido"
@@ -579,31 +584,32 @@ class GitHub(private val token: String, private val usuario: String, private val
 
     private fun codificar(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
-    /** Crea el repositorio si no existe y devuelve la rama a usar. */
-    fun asegurarRepo(ramaPedida: String): String {
+    /** El repositorio lo crea el usuario en GitHub; aquí solo se comprueba y se devuelve su rama principal. */
+    fun asegurarRepo(): String {
         val r = pedir("GET", "/repos/$usuario/$repo")
-        if (r.codigo == 200) {
-            val datos = JSONObject(r.texto)
-            val ramaDefecto = datos.optString("default_branch", ramaPedida)
-            // Si el repo está vacío, se inicializa con un README.
-            val ref = pedir("GET", "/repos/$usuario/$repo/git/ref/heads/${codificar(ramaDefecto)}")
-            if (ref.codigo == 404) {
-                val cuerpo = JSONObject()
-                    .put("message", "Inicio")
-                    .put("content", Base64.encodeToString("# $repo\n".toByteArray(), Base64.NO_WRAP))
-                exigir(pedir("PUT", "/repos/$usuario/$repo/contents/README.md", cuerpo), 200, 201)
-                return "main"
-            }
-            return if (ramaPedida.isBlank()) ramaDefecto else ramaPedida
+        if (r.codigo == 404) {
+            throw Exception("Ese repositorio no existe o tu token no tiene acceso a él. Créalo primero en GitHub y revisa que la URL esté bien escrita.")
         }
-        if (r.codigo != 404) exigir(r, 200)
-        val cuerpo = JSONObject()
-            .put("name", repo)
-            .put("private", true)
-            .put("auto_init", true)
-            .put("description", "Proyecto compilado con Compilador Accesible")
-        exigir(pedir("POST", "/user/repos", cuerpo), 201)
-        return "main"
+        val datos = exigir(r, 200)
+        val ramaDefecto = datos.optString("default_branch", "main").ifEmpty { "main" }
+        // Si el repo está vacío, se inicializa con un README para poder subir el proyecto.
+        val ref = pedir("GET", "/repos/$usuario/$repo/git/ref/heads/${codificar(ramaDefecto)}")
+        if (ref.codigo == 404) {
+            val cuerpo = JSONObject()
+                .put("message", "Inicio")
+                .put("content", Base64.encodeToString("# $repo\n".toByteArray(), Base64.NO_WRAP))
+            exigir(pedir("PUT", "/repos/$usuario/$repo/contents/README.md", cuerpo), 200, 201)
+            return "main"
+        }
+        return ramaDefecto
+    }
+
+    fun ramaDefecto(): String {
+        val r = pedir("GET", "/repos/$usuario/$repo")
+        if (r.codigo == 404) {
+            throw Exception("Ese repositorio no existe o tu token no tiene acceso a él. Créalo primero en GitHub y revisa que la URL esté bien escrita.")
+        }
+        return exigir(r, 200).optString("default_branch", "main").ifEmpty { "main" }
     }
 
     /** Sube todos los archivos en un solo commit usando la API de Git. */

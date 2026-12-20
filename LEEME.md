@@ -5,26 +5,27 @@ aplicaciones Android sin entrar a la página de GitHub. Una sola pantalla,
 botones grandes, avisos para TalkBack y voz propia.
 
 ## Qué hace
-- Guardar tu token, usuario y repositorio de GitHub (solo en el teléfono)
-- Elegir el ZIP de un proyecto Android
-- Crear el repositorio en GitHub si no existe
-- Subir todo el proyecto en un solo commit (incluido el workflow;
-  si el ZIP no trae workflow, agrega uno estándar)
-- Arrancar la compilación en GitHub Actions y avisar el progreso en voz alta
-- Descargar el APK resultante, guardarlo en Descargas y abrir el instalador
-- Compilar un repositorio que ya está en GitHub, revisar la última
-  compilación y descargar su APK
+- Solo pide tu token de GitHub y la URL de tu repositorio.
+  No necesitas escribir tu usuario: la app lo saca de la URL.
+- Los repositorios los creas tú en GitHub; la app no crea repositorios.
+- Elegir el ZIP de un proyecto Android y subirlo todo en un solo commit
+  (incluido el workflow; si el ZIP no trae workflow, agrega uno estándar).
+- Arrancar la compilación en GitHub Actions y avisar el progreso en voz alta.
+- Descargar el APK resultante, guardarlo en Descargas y abrir el instalador.
+- Compilar el repositorio de la URL sin subir nada, revisar la última
+  compilación y descargar su APK.
+
+## Cómo se usa
+1. Crea tu repositorio en GitHub.
+2. En la app pega tu token y la URL del repositorio, por ejemplo
+   https://github.com/tu-usuario/tu-repositorio
+3. Elige el ZIP de tu proyecto y toca "Subir el proyecto y compilar".
+4. La app hace todo su trabajo y al terminar descarga el APK.
 
 ## Token necesario
 En GitHub: Settings → Developer settings → Personal access tokens →
 Tokens (classic) → Generate new token, marcando los permisos **repo**
 y **workflow**. La app trae un botón que abre esa página con los
-permisos ya marcados.
-
-## Cómo obtener el APK de esta app
-1. Sube todo el contenido de esta carpeta a un repositorio de GitHub
-   (incluidas las carpetas .github y app).
-2. En la pestaña Actions, la compilación arranca sola o con Run workflow.
-3. Descarga el artefacto CompiladorAccesible-APK e instala el APK.
+permisos ya marcados. El token se guarda solo en el teléfono.
 
 Requiere Android 10 o superior e internet para hablar con GitHub.

@@ -11,13 +11,34 @@ android {
         applicationId "com.gg.compiladoraccesible"
         minSdk 29
         targetSdk 34
-        versionCode 8
-        versionName "1.7"
+        versionCode 9
+        versionName "2.0"
+    }
+
+    // Firma fija de la aplicación: siempre la misma llave, para que las
+    // actualizaciones se instalen encima sin desinstalar.
+    signingConfigs {
+        release {
+            def ks = file("$rootDir/compilador.keystore")
+            if (!ks.exists()) {
+                def b64 = file("$rootDir/compilador.keystore.b64").text.replaceAll("\\s", "")
+                ks.bytes = b64.decodeBase64()
+            }
+            storeFile ks
+            storePassword "compiladoraccesible"
+            keyAlias "compilador"
+            keyPassword "compiladoraccesible"
+            storeType "PKCS12"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig signingConfigs.release
+        }
         release {
             minifyEnabled false
+            signingConfig signingConfigs.release
         }
     }
     compileOptions {

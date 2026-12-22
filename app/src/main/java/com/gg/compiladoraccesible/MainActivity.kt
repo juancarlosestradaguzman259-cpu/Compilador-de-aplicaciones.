@@ -90,6 +90,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         agregar(estado)
 
+        agregar(boton("Buscar actualización de esta aplicación") { buscarActualizacion(manual = true) })
         agregar(encabezado("Paso 1. Tu token y tu repositorio"))
         agregar(texto("Token de GitHub. Es lo único que necesitas de tu cuenta. Se guarda solo en este teléfono."))
         campoToken = campo("Pega aquí tu token", esClave = true)
@@ -131,6 +132,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             vozActiva = !vozActiva
             decir(if (vozActiva) "Voz activada." else "Voz silenciada. TalkBack seguirá leyendo los avisos.")
         })
+        buscarActualizacion(manual = false)
     }
 
     override fun onInit(status: Int) {
@@ -319,6 +321,81 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 ocupado = false
             }
         }.start()
+    }
+
+    // ---------------------------------------------------------------- actualización automática
+
+    /** Revisa si hay una versión nueva publicada y la instala con la misma firma. */
+    private fun buscarActualizacion(manual: Boolean) {
+        Thread {
+            try {
+                val url = java.net.URL(
+                    "https://api.github.com/repos/juancarlosestradaguzman259-cpu/" +
+                        "Compilador-de-aplicaciones./releases/latest"
+                )
+                val con = url.openConnection() as java.net.HttpURLConnection
+                con.setRequestProperty("Accept", "application/vnd.github+json")
+                con.setRequestProperty("User-Agent", "CompiladorAccesible")
+                if (con.responseCode != 200) {
+                    if (manual) decir("Todavía no hay ninguna versión nueva publicada.")
+                    return@Thread
+                }
+                val datos = org.json.JSONObject(con.inputStream.readBytes().toString(Charsets.UTF_8))
+                val etiqueta = datos.optString("tag_name", "").removePrefix("v")
+                val actual = try {
+                    packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+                } catch (e: Exception) { "0" }
+                if (!esVersionMayor(etiqueta, actual)) {
+                    if (manual) decir("Ya tienes la versión más nueva, la $actual.")
+                    return@Thread
+                }
+                val assets = datos.optJSONArray("assets")
+                var descarga = ""
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.getJSONObject(i)
+                        if (a.optString("name").endsWith(".apk")) {
+                            descarga = a.optString("browser_download_url")
+                        }
+                    }
+                }
+                if (descarga.isEmpty()) {
+                    if (manual) decir("Hay una versión nueva, la $etiqueta, pero no trae APK para descargar.")
+                    return@Thread
+                }
+                decir("Hay una versión nueva de Compilador Accesible, la $etiqueta. Descargándola para actualizar.")
+                val con2 = java.net.URL(descarga).openConnection() as java.net.HttpURLConnection
+                con2.instanceFollowRedirects = true
+                con2.setRequestProperty("User-Agent", "CompiladorAccesible")
+                val bytes = con2.inputStream.readBytes()
+                val uri = guardarEnDescargas("CompiladorAccesible-$etiqueta.apk", bytes)
+                decir("Actualización descargada. Abriendo el instalador; toca Actualizar.")
+                runOnUiThread {
+                    try {
+                        val i = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(i)
+                    } catch (e: Exception) {
+                        decir("La actualización quedó en Descargas. Ábrela desde ahí para instalarla.")
+                    }
+                }
+            } catch (e: Exception) {
+                if (manual) decir("No pude revisar actualizaciones. ${mensajeClaro(e)}")
+            }
+        }.start()
+    }
+
+    private fun esVersionMayor(nueva: String, actual: String): Boolean {
+        val a = nueva.split(".").map { it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+        val b = actual.split(".").map { it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
     }
 
     // ---------------------------------------------------------------- elegir ZIP
